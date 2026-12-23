@@ -24,6 +24,73 @@ CANONICAL_FIELDS = {
     "total_amount": "Final amount payable.",
 }
 
+PO_REFERENCE_LABELS = {
+    "po reference",
+    "po ref",
+    "purchase order reference",
+    "po number",
+    "purchase order no",
+}
+
+
+def _normalize_label(label: str | None) -> str:
+    if not label:
+        return ""
+    return " ".join(label.strip().rstrip(".").lower().split())
+
+
+def _is_po_reference_label(field) -> bool:
+    return (
+        _normalize_label(field.original_label) in PO_REFERENCE_LABELS
+        or _normalize_label(field.field_name) in PO_REFERENCE_LABELS
+    )
+
+
+NORMALIZATION_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "mappings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "source_index": {"type": "integer"},
+                    "canonical_field": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "enum": list(CANONICAL_FIELDS),
+                            },
+                            {"type": "null"},
+                        ]
+                    },
+                    "confidence": {
+                        "anyOf": [
+                            {"type": "number"},
+                            {"type": "null"},
+                        ]
+                    },
+                    "reason": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+                "required": [
+                    "source_index",
+                    "canonical_field",
+                    "confidence",
+                    "reason",
+                ],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["mappings"],
+    "additionalProperties": False,
+}
+
 
 async def normalize_document(extracted_data) -> dict[str, Any]:
     """
@@ -63,6 +130,18 @@ async def normalize_document(extracted_data) -> dict[str, Any]:
     6. Preserve the source field index.
     7. Return exactly one mapping for every source field.
     8. Only use canonical names from the supplied catalogue.
+    9. For invoices and purchase orders, map Supplier, Seller, From, or
+       Issued By details to vendor_name, vendor_address, or vendor_tax_id.
+    10. Map Bill To, Buyer, Customer, or Sold To details to the customer
+        fields; never map a Bill To value to vendor_name.
+    11. If supplier identity is not supported by the source label,
+        evidence, and context, leave it unmapped rather than guessing.
+    12. PO reference mapping rules:
+        - "PO Reference" maps to "purchase_order_number".
+        - "PO Ref" maps to "purchase_order_number".
+        - "Purchase Order Reference" maps to "purchase_order_number".
+        - "PO Number" maps to "purchase_order_number".
+        - "Purchase Order No." maps to "purchase_order_number".
 
     Return valid JSON in this format:
 
@@ -82,6 +161,8 @@ async def normalize_document(extracted_data) -> dict[str, Any]:
         prompt,
         gemini_model="gemini-3.6-flash",
         groq_model="openai/gpt-oss-20b",
+        operation="field_normalization",
+        response_schema=NORMALIZATION_RESPONSE_SCHEMA,
     )
 
     if not response_text:
@@ -130,6 +211,16 @@ async def normalize_document(extracted_data) -> dict[str, Any]:
             "confidence": confidence,
             "reason": mapping.get("reason"),
         }
+
+    # Preserve the supported PO labels even if the model returns a weak
+    # or missing mapping.
+    for index, field in enumerate(extracted_data.extracted_fields):
+        if _is_po_reference_label(field):
+            valid_mappings[index] = {
+                "canonical_field": "purchase_order_number",
+                "confidence": 1.0,
+                "reason": "The source label is a recognized purchase order reference.",
+            }
 
     # Build output without discarding original fields.
     normalized_fields = []

@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Invoice Review</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #172033; background: #f4f6fa; }
+    body { max-width: 1050px; margin: 32px auto; padding: 0 16px; }
+    h1 { margin-bottom: 4px; }
+    h2 { margin-top: 0; }
+    .muted { color: #667085; }
+    .card { background: white; border: 1px solid #e1e5ed; border-radius: 12px;
+            padding: 20px; margin: 18px 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 6px; }
+    input, select, textarea, button { font: inherit; }
+    input[type=file], input[type=text], select, textarea {
+      box-sizing: border-box; width: 100%; padding: 10px;
+      border: 1px solid #cbd2df; border-radius: 8px;
+    }
+    textarea { min-height: 72px; }
+    button { background: #1747b5; color: white; border: 0; border-radius: 8px;
+             padding: 10px 16px; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .row { display: flex; align-items: center; justify-content: space-between;
+           gap: 12px; flex-wrap: wrap; }
+    .pill { display: inline-block; padding: 5px 9px; border-radius: 99px;
+            background: #e9edf5; font-weight: 700; font-size: .85rem; }
+    .passed, .new { background: #dcf5e5; color: #126138; }
+    .failed, .rejected, .possible_duplicate { background: #ffe3e0; color: #9b2c22; }
+    .needs_review, .incomplete, .pending, .clarification_requested {
+      background: #fff0cd; color: #805400;
+    }
+    .same_file_reupload { background: #e5ebff; color: #2846a5; }
+    .check, .finding { border-top: 1px solid #e7eaf0; padding: 12px 0; }
+    .check:first-child, .finding:first-child { border-top: 0; }
+    .review { border-top: 1px solid #dce1ea; padding: 20px 0; }
+    .review:first-child { border-top: 0; }
+    .review form { display: grid; gap: 10px; margin-top: 14px; }
+    #message { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+  <h1>Invoice Review</h1>
+  <p class="muted">Upload an invoice and its purchase order to check arithmetic and purchasing discrepancies.</p>
+
+  <section class="card">
+    <h2>Analyze documents</h2>
+    <form id="upload-form">
+      <div class="grid">
+        <div>
+          <label for="invoice">Invoice PDF</label>
+          <input id="invoice" name="invoice_file" type="file" accept=".pdf,application/pdf" required>
+        </div>
+        <div>
+          <label for="po">Purchase order PDF</label>
+          <input id="po" name="purchase_order_file" type="file" accept=".pdf,application/pdf" required>
+        </div>
+      </div>
+      <p><button id="analyze-button" type="submit">Analyze and reconcile</button></p>
+    </form>
+    <p id="message" role="status"></p>
+  </section>
+
+  <section id="results" class="card" hidden></section>
+
+  <section class="card">
+    <div class="row">
+      <h2>Review queue</h2>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+    <div id="reviews">Loading review cases…</div>
+  </section>
+
+  <script>
+    const $ = id => document.getElementById(id);
+
+    function node(tag, text, className) {
+      const element = document.createElement(tag);
+      if (text !== undefined && text !== null) element.textContent = String(text);
+      if (className) element.className = className;
+      return element;
+    }
+
+    function badge(status) {
+      const allowed = [
+        "passed", "failed", "needs_review", "incomplete", "pending",
+        "clarification_requested", "rejected", "new",
+        "same_file_reupload", "possible_duplicate"
+      ];
+      return node("span", status || "unknown",
+        "pill " + (allowed.includes(status) ? status : ""));
+    }
+
+    function addLine(parent, heading, value) {
+      const line = node("div", undefined, "check row");
+      line.append(node("strong", heading), node("span", value ?? "Unavailable"));
+      parent.append(line);
+    }
+
+    function renderResults(data) {
+      const root = $("results");
+      root.replaceChildren();
+      root.hidden = false;
+
+      root.append(node("h2", "Analysis result"));
+      const identity = data.invoice?.normalized_data?.fields || [];
+      const invoiceNumber = identity.find(f => f.canonical_field === "invoice_number")?.value;
+      root.append(node("p",
+        `${data.invoice?.filename || "Invoice"} · ${invoiceNumber || "Number unavailable"}`,
+        "muted"));
+
+      const statuses = node("div", undefined, "grid");
+      for (const [title, status] of [
+        ["Invoice arithmetic", data.invoice?.financial_report?.overall_status],
+        ["Purchase order match", data.reconciliation_report?.overall_status],
+        ["Duplicate check", data.duplicate_report?.status],
+      ]) {
+        const box = node("div", undefined, "card");
+        box.append(node("strong", title), node("p"));
+        box.lastChild.append(badge(status));
+        statuses.append(box);
+      }
+      root.append(statuses);
+
+      root.append(node("h3", "Reconciliation checks"));
+      for (const check of data.reconciliation_report?.checks || []) {
+        const line = node("div", undefined, "check");
+        const top = node("div", undefined, "row");
+        top.append(node("strong", check.check), badge(check.status));
+        line.append(top, node("div", check.message || "", "muted"));
+
+        if (check.check === "line_items") {
+          for (const item of check.details || []) {
+            if (item.status === "passed") continue;
+            const failed = (item.comparisons || [])
+              .filter(c => c.status !== "passed")
+              .map(c => `${c.field}: invoice ${c.invoice_value ?? "?"}, PO ${c.purchase_order_value ?? "?"}`)
+              .join("; ");
+            line.append(node("p",
+              `${item.description || "Unmatched item"} — ${failed || item.message || item.status}`));
+          }
+        }
+        root.append(line);
+      }
+
+      root.append(node("h3", "Financial checks"));
+      for (const check of data.invoice?.financial_report?.checks || []) {
+        const line = node("div", undefined, "check row");
+        line.append(node("span", `${check.check}: ${check.message}`), badge(check.status));
+        root.append(line);
+      }
+
+      if (data.review_items?.length) {
+        root.append(node("p",
+          `${data.review_items.length} review case(s) linked to this upload.`));
+      }
+    }
+
+    async function loadReviews() {
+      const root = $("reviews");
+      try {
+        const response = await fetch("/reviews");
+        if (!response.ok) throw new Error(`Could not load reviews (${response.status}).`);
+        const items = await response.json();
+        root.replaceChildren();
+
+        if (!items.length) {
+          root.append(node("p", "No review cases yet.", "muted"));
+          return;
+        }
+
+        for (const item of items) {
+          const card = node("article", undefined, "review");
+          const heading = node("div", undefined, "row");
+          heading.append(
+            node("strong", `${item.invoice_number || item.invoice_filename} · ${item.item_description || "Document check"}`),
+            badge(item.status)
+          );
+          card.append(heading);
+          card.append(node("p",
+            `PO: ${item.purchase_order_number || "Unavailable"} · Vendor: ${item.vendor_name || "Unavailable"}`,
+            "muted"));
+
+          for (const finding of item.discrepancies || []) {
+            card.append(node("div",
+              `${finding.field}: invoice ${finding.invoice_value ?? "?"} · PO ${finding.purchase_order_value ?? "?"}` +
+              (finding.difference ? ` · difference ${finding.difference}` : ""),
+              "finding"));
+          }
+
+          for (const decision of item.decision_history || []) {
+            card.append(node("p",
+              `${decision.decision} by ${decision.reviewer}: ${decision.comment}`,
+              "muted"));
+          }
+
+          if (!["accepted", "rejected"].includes(item.status)) {
+            const form = node("form");
+            const reviewer = node("input");
+            reviewer.type = "text";
+            reviewer.placeholder = "Reviewer name";
+            reviewer.required = true;
+            reviewer.maxLength = 120;
+
+            const choice = node("select");
+            for (const [value, label] of [
+              ["request_clarification", "Request clarification"],
+              ["reject", "Reject discrepancy"],
+              ["accept", "Accept with justification"],
+            ]) {
+              const option = node("option", label);
+              option.value = value;
+              choice.append(option);
+            }
+
+            const comment = node("textarea");
+            comment.placeholder = "Reason or comment";
+            comment.required = true;
+            comment.maxLength = 2000;
+
+            const submit = node("button", "Record decision");
+            submit.type = "submit";
+            form.append(reviewer, choice, comment, submit);
+
+            form.addEventListener("submit", async event => {
+              event.preventDefault();
+              submit.disabled = true;
+              try {
+                const response = await fetch(
+                  `/reviews/${encodeURIComponent(item.id)}/decision`,
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      decision: choice.value,
+                      reviewer: reviewer.value,
+                      comment: comment.value,
+                    }),
+                  }
+                );
+                if (!response.ok) {
+                  const error = await response.json();
+                  throw new Error(error.detail || `Request failed (${response.status}).`);
+                }
+                $("message").textContent = "Decision saved.";
+                await loadReviews();
+              } catch (error) {
+                $("message").textContent = error.message;
+              } finally {
+                submit.disabled = false;
+              }
+            });
+            card.append(form);
+          }
+          root.append(card);
+        }
+      } catch (error) {
+        root.replaceChildren(node("p", error.message));
+      }
+    }
+
+    $("upload-form").addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = $("analyze-button");
+      button.disabled = true;
+      $("message").textContent = "Analyzing both documents…";
+      try {
+        const response = await fetch("/documents/reconcile", {
+          method: "POST",
+          body: new FormData(event.currentTarget),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || `Analysis failed (${response.status}).`);
+        }
+        renderResults(data);
+        $("message").textContent = "Analysis complete.";
+        await loadReviews();
+      } catch (error) {
+        $("message").textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    $("refresh").addEventListener("click", loadReviews);
+    loadReviews();
+  </script>
+</body>
+</html>

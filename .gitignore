@@ -1,2 +1,7 @@
 venv/
 .env
+backend/data/
+reviews.sqlite3
+
+__pycache__/
+*.py[cod]

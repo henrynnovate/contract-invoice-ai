@@ -1,11 +1,11 @@
 
-import fitz
+import pymupdf
 
 
 def extract_pdf_text(file_bytes: bytes) -> str:
     """Extract text from a PDF document."""
 
-    document = fitz.open(
+    document = pymupdf.open(
         stream=file_bytes,
         filetype="pdf"
     )

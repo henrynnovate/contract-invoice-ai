@@ -4,13 +4,141 @@ import json
 from app.schemas.document import ExtractedDocument
 from app.services.ai_provider import generate_json
 
+EXTRACTION_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "document_type": {"type": "string"},
+        "extracted_fields": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "field_name": {"type": "string"},
+                    "original_label": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {"type": "null"},
+                        ]
+                    },
+                    "value": {"type": "string"},
+                    "confidence": {
+                        "anyOf": [
+                            {"type": "number"},
+                            {"type": "null"},
+                        ]
+                    },
+                    "evidence": {
+                        "anyOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "page_number": {
+                                        "anyOf": [
+                                            {"type": "integer"},
+                                            {"type": "null"},
+                                        ]
+                                    },
+                                    "quote": {
+                                        "anyOf": [
+                                            {"type": "string"},
+                                            {"type": "null"},
+                                        ]
+                                    },
+                                },
+                                "required": ["page_number", "quote"],
+                                "additionalProperties": False,
+                            },
+                            {"type": "null"},
+                        ]
+                    },
+                },
+                "required": [
+                    "field_name",
+                    "original_label",
+                    "value",
+                    "confidence",
+                    "evidence",
+                ],
+                "additionalProperties": False,
+            },
+        },
+        "tables": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "table_name": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {"type": "null"},
+                        ]
+                    },
+                    "columns": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "rows": {
+                        "type": "array",
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                    },
+                    "page_number": {
+                        "anyOf": [
+                            {"type": "integer"},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+                "required": [
+                    "table_name",
+                    "columns",
+                    "rows",
+                    "page_number",
+                ],
+                "additionalProperties": False,
+            },
+        },
+        "sections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "heading": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {"type": "null"},
+                        ]
+                    },
+                    "content": {"type": "string"},
+                    "page_number": {
+                        "anyOf": [
+                            {"type": "integer"},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+                "required": ["heading", "content", "page_number"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": [
+        "document_type",
+        "extracted_fields",
+        "tables",
+        "sections",
+    ],
+    "additionalProperties": False,
+}
+
 
 async def extract_document_data(
     document_text: str
 ) -> ExtractedDocument:
     """
-    Dynamically extract information from different
-    document types using Gemini.
+    Dynamically extract information from different document types.
     """
 
     prompt = f"""
@@ -35,6 +163,24 @@ async def extract_document_data(
     13. Do not calculate or correct values.
     14. Do not discard information simply because
         it does not match a familiar financial field.
+
+    SUPPLIER AND CUSTOMER IDENTIFICATION RULES:
+
+    1. For invoices, identify the supplier/vendor as the business issuing
+       the invoice. Consider the invoice heading, company name, address,
+       tax identification number, and labels such as Supplier, From,
+       Seller, or Issued By.
+    2. Identify the customer/buyer separately using labels such as
+       Bill To, Customer, Buyer, or Sold To.
+    3. Do not mistake the customer for the supplier.
+    4. A company name immediately below the INVOICE heading is a
+       potential supplier; extract it only when surrounding document
+       context supports that interpretation.
+    5. Use field_name "vendor_name", "vendor_address", and
+       "vendor_tax_id" for supplier details. Use "customer_name" and
+       "customer_address" for customer details.
+    6. Never invent a supplier name when the document does not provide
+       sufficient evidence.
 
     Return valid JSON with this structure:
 
@@ -83,6 +229,8 @@ async def extract_document_data(
         prompt,
         gemini_model="gemini-4-hydrogen",
         groq_model="openai/gpt-oss-20b",
+        operation="document_extraction",
+        response_schema=EXTRACTION_RESPONSE_SCHEMA,
     )
 
     if not response_text:

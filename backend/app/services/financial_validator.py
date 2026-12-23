@@ -61,13 +61,21 @@ def get_canonical_value(
 
     return matches[0].get("value"), None
 
+def normalize_column_name(value: Any) -> str:
+    """Normalize column headers, ignoring parenthetical unit/currency labels."""
+    value = str(value).casefold().strip()
+    value = re.sub(r"\([^)]*\)", "", value)
+    value = re.sub(r"[^\w\s]", "", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
 def find_column_index(columns: list, aliases: set[str]) -> int | None:
-    """Find a table column using supported alternative labels."""
+    normalized_aliases = {
+        normalize_column_name(alias) for alias in aliases
+    }
 
     for index, column in enumerate(columns):
-        normalized = str(column).strip().casefold()
-
-        if normalized in aliases:
+        if normalize_column_name(column) in normalized_aliases:
             return index
 
     return None
@@ -215,18 +223,15 @@ def validate_financials(
     line_item_amounts = []
 
     for table in tables:
-        columns = [
-            str(column).strip().casefold()
-            for column in table.get("columns", [])
-        ]
-
-        amount_index = next(
-            (
-                index
-                for index, column in enumerate(columns)
-                if column in {"amount", "line total", "line amount"}
-            ),
-            None,
+        amount_index = find_column_index(
+            table.get("columns", []),
+            {
+                "amount",
+                "line total",
+                "line amount",
+                "extended amount",
+                "total amount",
+            },
         )
 
         if amount_index is None:

@@ -91,11 +91,21 @@ def make_check(name: str, status: str, message: str, **details):
         **details,
     }
 
-def find_column(columns: list, aliases: set[str]) -> int | None:
+def normalize_column_name(value: Any) -> str:
+    """Normalize column headers, ignoring parenthetical unit/currency labels."""
+    value = str(value).casefold().strip()
+    value = re.sub(r"\([^)]*\)", "", value)
+    value = re.sub(r"[^\w\s]", "", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def find_column_index(columns: list, aliases: set[str]) -> int | None:
+    normalized_aliases = {
+        normalize_column_name(alias) for alias in aliases
+    }
+
     for index, column in enumerate(columns):
-        if normalize_text(column) in {
-            normalize_text(alias) for alias in aliases
-        }:
+        if normalize_column_name(column) in normalized_aliases:
             return index
 
     return None
@@ -106,16 +116,16 @@ def get_line_items(document: dict) -> list[dict]:
         columns = table.get("columns", [])
         rows = table.get("rows", [])
 
-        description_index = find_column(
+        description_index = find_column_index(
             columns, COLUMN_ALIASES["description"]
         )
-        quantity_index = find_column(
+        quantity_index = find_column_index(
             columns, COLUMN_ALIASES["quantity"]
         )
-        unit_price_index = find_column(
+        unit_price_index = find_column_index(
             columns, COLUMN_ALIASES["unit_price"]
         )
-        amount_index = find_column(
+        amount_index = find_column_index(
             columns, COLUMN_ALIASES["line_amount"]
         )
 
@@ -162,6 +172,7 @@ def get_line_items(document: dict) -> list[dict]:
 
     return []
 
+
 def compare_line_items(invoice: dict, purchase_order: dict) -> dict:
     invoice_items = get_line_items(invoice)
     po_items = get_line_items(purchase_order)
@@ -182,41 +193,11 @@ def compare_line_items(invoice: dict, purchase_order: dict) -> dict:
             "items": [],
         }
 
-    results = []
-    used_po_rows = set()
     tolerance = Decimal("0.01")
+    used_po_rows = set()
+    results = []
 
-    for invoice_item in invoice_items:
-        matches = [
-            item for item in po_items
-            if item["normalized_description"]
-            == invoice_item["normalized_description"]
-        ]
-
-        if len(matches) != 1:
-            results.append({
-                "description": invoice_item["description"],
-                "status": "needs_review",
-                "message": (
-                    "No matching purchase order item was found."
-                    if not matches
-                    else "Multiple purchase order items have the same description."
-                ),
-            })
-            continue
-
-        po_item = matches[0]
-
-        if po_item["row_number"] in used_po_rows:
-            results.append({
-                "description": invoice_item["description"],
-                "status": "needs_review",
-                "message": "Purchase order item has already been matched.",
-            })
-            continue
-
-        used_po_rows.add(po_item["row_number"])
-
+    def compare_values(invoice_item, po_item):
         comparisons = []
 
         for key in ("quantity", "unit_price", "line_amount"):
@@ -249,11 +230,101 @@ def compare_line_items(invoice: dict, purchase_order: dict) -> dict:
                 "difference": str(difference),
             })
 
-        item_statuses = [item["status"] for item in comparisons]
+        return comparisons
 
-        if "failed" in item_statuses:
+    def comparison_score(comparisons):
+        failed_count = sum(
+            item["status"] == "failed" for item in comparisons
+        )
+        review_count = sum(
+            item["status"] == "needs_review" for item in comparisons
+        )
+
+        total_difference = sum(
+            (
+                Decimal(item["difference"])
+                for item in comparisons
+                if "difference" in item
+            ),
+            Decimal("0"),
+        )
+
+        return failed_count, review_count, total_difference
+
+    for invoice_item in invoice_items:
+        candidates = [
+            item for item in po_items
+            if item["normalized_description"]
+            == invoice_item["normalized_description"]
+            and item["row_number"] not in used_po_rows
+        ]
+
+        if not candidates:
+            results.append({
+                "description": invoice_item["description"],
+                "invoice_row": invoice_item["row_number"],
+                "status": "needs_review",
+                "message": "No unmatched PO item with this description was found.",
+            })
+            continue
+
+        evaluated = []
+
+        for candidate in candidates:
+            comparisons = compare_values(invoice_item, candidate)
+            score = comparison_score(comparisons)
+
+            evaluated.append({
+                "po_item": candidate,
+                "comparisons": comparisons,
+                "score": score,
+            })
+
+        evaluated.sort(key=lambda item: item["score"])
+        best = evaluated[0]
+
+        # If equally good candidates have different financial values,
+        # the system cannot safely decide which PO row is the match.
+        tied = [
+            item for item in evaluated
+            if item["score"] == best["score"]
+        ]
+
+        if len(tied) > 1:
+            signatures = {
+                tuple(
+                    str(item["po_item"][key])
+                    for key in ("quantity", "unit_price", "line_amount")
+                )
+                for item in tied
+            }
+
+            if len(signatures) > 1:
+                results.append({
+                    "description": invoice_item["description"],
+                    "invoice_row": invoice_item["row_number"],
+                    "status": "needs_review",
+                    "message": (
+                        "Multiple PO rows are equally plausible matches "
+                        "but contain different values."
+                    ),
+                    "candidate_po_rows": [
+                        item["po_item"]["row_number"]
+                        for item in tied
+                    ],
+                })
+                continue
+
+        po_item = best["po_item"]
+        used_po_rows.add(po_item["row_number"])
+
+        comparison_statuses = [
+            item["status"] for item in best["comparisons"]
+        ]
+
+        if "failed" in comparison_statuses:
             status = "failed"
-        elif "needs_review" in item_statuses:
+        elif "needs_review" in comparison_statuses:
             status = "needs_review"
         else:
             status = "passed"
@@ -263,15 +334,17 @@ def compare_line_items(invoice: dict, purchase_order: dict) -> dict:
             "invoice_row": invoice_item["row_number"],
             "purchase_order_row": po_item["row_number"],
             "status": status,
-            "comparisons": comparisons,
+            "comparisons": best["comparisons"],
         })
 
+    # Every PO row must be accounted for.
     for item in po_items:
         if item["row_number"] not in used_po_rows:
             results.append({
                 "description": item["description"],
+                "purchase_order_row": item["row_number"],
                 "status": "needs_review",
-                "message": "Purchase order item was not found on the invoice.",
+                "message": "PO item was not matched to an invoice row.",
             })
 
     statuses = [item["status"] for item in results]
