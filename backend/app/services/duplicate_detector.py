@@ -6,6 +6,93 @@ from typing import Any
 from app.services.review_store import DB_PATH
 
 
+def find_completed_reconciliation(
+    invoice_hash: str,
+    purchase_order_hash: str,
+) -> dict[str, Any] | None:
+    if not DB_PATH.exists():
+        return None
+
+    connection = sqlite3.connect(DB_PATH, timeout=10)
+
+    try:
+        table_exists = connection.execute(
+            """
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'completed_reconciliations'
+            """
+        ).fetchone()
+        if not table_exists:
+            return None
+
+        row = connection.execute(
+            """
+            SELECT invoice_filename, purchase_order_filename
+            FROM completed_reconciliations
+            WHERE invoice_hash = ? AND purchase_order_hash = ?
+            """,
+            (invoice_hash, purchase_order_hash),
+        ).fetchone()
+        if not row:
+            return None
+
+        return {
+            "status": "same_reconciliation_reupload",
+            "previous_invoice_filename": row[0],
+            "previous_purchase_order_filename": row[1],
+        }
+    finally:
+        connection.close()
+
+
+def record_completed_reconciliation(
+    invoice_hash: str,
+    purchase_order_hash: str,
+    invoice_filename: str,
+    purchase_order_filename: str,
+) -> None:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS completed_reconciliations (
+                invoice_hash TEXT NOT NULL,
+                purchase_order_hash TEXT NOT NULL,
+                invoice_filename TEXT NOT NULL,
+                purchase_order_filename TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (invoice_hash, purchase_order_hash)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO completed_reconciliations (
+                invoice_hash,
+                purchase_order_hash,
+                invoice_filename,
+                purchase_order_filename
+            ) VALUES (?, ?, ?, ?)
+            """,
+            (
+                invoice_hash,
+                purchase_order_hash,
+                invoice_filename,
+                purchase_order_filename,
+            ),
+        )
+        connection.execute("COMMIT")
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+    finally:
+        connection.close()
+
+
 def _field(document: dict[str, Any], name: str) -> str | None:
     matches = [
         str(field["value"]).strip()

@@ -1,5 +1,9 @@
+import asyncio
+from contextvars import ContextVar
 import json
+import logging
 import os
+import random
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -27,10 +31,26 @@ from app.services.ai_usage import (
 
 load_dotenv()
 
+logger = logging.getLogger(__name__)
+
+request_id_context: ContextVar[str] = ContextVar("request_id", default="-")
+
+GEMINI_MAX_ATTEMPTS = 2
+GEMINI_HTTP_TIMEOUT_MS = 45_000
+GEMINI_RETRYABLE_STATUS_CODES = {429, 503}
+GEMINI_RETRY_BASE_SECONDS = 1.0
+GEMINI_RETRY_MAX_SECONDS = 4.0
+
 
 @lru_cache(maxsize=16)
 def _gemini_client(api_key: str) -> genai.Client:
-    return genai.Client(api_key=api_key)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=GEMINI_HTTP_TIMEOUT_MS,
+            retry_options=types.HttpRetryOptions(attempts=1)
+        ),
+    )
 
 
 @lru_cache(maxsize=16)
@@ -53,6 +73,10 @@ _cooldowns: dict[str, float] = {}
 
 class InvalidJSONOutputError(ValueError):
     """Raised when a provider returns text that contains no JSON object."""
+
+
+class AIProviderUnavailableError(RuntimeError):
+    """Raised when all available AI providers are transiently unavailable."""
 
 
 def _accounts(provider: str) -> list[ProviderAccount]:
@@ -230,22 +254,101 @@ def _rate_limit_headers(headers: Any) -> dict[str, str | None] | None:
     return result if any(value is not None for value in result.values()) else None
 
 
+async def _generate_gemini_content(
+    account: ProviderAccount,
+    model: str,
+    prompt: str,
+    operation: str,
+) -> Any:
+    for attempt in range(1, GEMINI_MAX_ATTEMPTS + 1):
+        started = time.perf_counter()
+        try:
+            response = await _gemini_client(
+                account.api_key
+            ).aio.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0,
+                ),
+            )
+            logger.info(
+                "Gemini API attempt complete request_id=%s operation=%s "
+                "model=%s attempt=%s duration_ms=%.1f",
+                request_id_context.get(),
+                operation,
+                model,
+                attempt,
+                (time.perf_counter() - started) * 1000,
+            )
+            return response
+        except asyncio.CancelledError:
+            logger.warning(
+                "Gemini request cancelled request_id=%s operation=%s "
+                "model=%s attempt=%s duration_ms=%.1f",
+                request_id_context.get(),
+                operation,
+                model,
+                attempt,
+                (time.perf_counter() - started) * 1000,
+            )
+            raise
+        except gemini_errors.APIError as exc:
+            status_code = _error_code(exc)
+            attempt_duration_ms = (time.perf_counter() - started) * 1000
+            if (
+                status_code not in GEMINI_RETRYABLE_STATUS_CODES
+                or attempt == GEMINI_MAX_ATTEMPTS
+            ):
+                logger.warning(
+                    "Gemini request failed request_id=%s operation=%s model=%s "
+                    "status_code=%s attempt=%s duration_ms=%.1f",
+                    request_id_context.get(),
+                    operation,
+                    model,
+                    status_code,
+                    attempt,
+                    attempt_duration_ms,
+                )
+                raise
+
+            delay_cap = min(
+                GEMINI_RETRY_MAX_SECONDS,
+                GEMINI_RETRY_BASE_SECONDS * (2 ** (attempt - 1)),
+            )
+            delay = delay_cap + random.uniform(0, min(0.25, delay_cap / 4))
+            logger.warning(
+                "Gemini retry scheduled request_id=%s operation=%s model=%s "
+                "status_code=%s attempt=%s/%s duration_ms=%.1f "
+                "delay_seconds=%.2f",
+                request_id_context.get(),
+                operation,
+                model,
+                status_code,
+                attempt,
+                GEMINI_MAX_ATTEMPTS,
+                attempt_duration_ms,
+                delay,
+            )
+            await asyncio.sleep(delay)
+
+    raise RuntimeError("Gemini retry loop ended unexpectedly.")
+
+
 async def _call_provider(
     account: ProviderAccount,
     model: str,
     prompt: str,
     response_schema: dict[str, Any] | None = None,
+    operation: str = "generate_json",
 ) -> tuple[str | None, Any, dict[str, str | None] | None]:
     if account.provider == "gemini":
-        response = await _gemini_client(
-            account.api_key
-        ).aio.models.generate_content(
+        response = await _generate_gemini_content(
+            account=account,
             model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0,
-            ),
+            prompt=prompt,
+            operation=operation,
         )
         http_response = getattr(response, "sdk_http_response", None)
         headers = getattr(http_response, "headers", None)
@@ -350,6 +453,19 @@ async def _within_budget(account: ProviderAccount, model: str) -> bool:
     return spend < float(budget)
 
 
+async def _record_usage_with_timing(**values: Any) -> None:
+    started = time.perf_counter()
+    try:
+        await record_usage(**values)
+    finally:
+        logger.info(
+            "Database write finished request_id=%s operation=ai_usage "
+            "duration_ms=%.1f",
+            request_id_context.get(),
+            (time.perf_counter() - started) * 1000,
+        )
+
+
 async def generate_json(
     prompt: str,
     *,
@@ -380,11 +496,12 @@ async def generate_json(
         )
 
     last_error: Exception | None = None
+    had_transient_failure = False
     now = time.monotonic()
     skipped_cooldowns = []
     skipped_budgets = []
 
-    for account, model in candidates:
+    for candidate_number, (account, model) in enumerate(candidates, start=1):
         candidate_id = f"{account.provider}:{account.alias}:{model}"
         cooldown_until = _cooldowns.get(candidate_id, 0)
         if cooldown_until > now:
@@ -395,15 +512,31 @@ async def generate_json(
             continue
 
         started = time.monotonic()
+        logger.info(
+            "AI provider call started request_id=%s operation=%s "
+            "provider=%s model=%s "
+            "candidate=%s/%s",
+            request_id_context.get(),
+            operation,
+            account.provider,
+            model,
+            candidate_number,
+            len(candidates),
+        )
         try:
             response_text, response, rate_limits = await _call_provider(
-                account, model, prompt, response_schema
+                account,
+                model,
+                prompt,
+                response_schema,
+                operation=operation,
             )
             response_text = _normalize_json_object(response_text)
             input_tokens, output_tokens, usage_available = _tokens_from_response(
                 account.provider, response
             )
-            await record_usage(
+            call_duration_ms = int((time.monotonic() - started) * 1000)
+            await _record_usage_with_timing(
                 provider=account.provider,
                 account_alias=account.alias,
                 model=model,
@@ -412,15 +545,50 @@ async def generate_json(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 usage_available=usage_available,
-                duration_ms=int((time.monotonic() - started) * 1000),
+                duration_ms=call_duration_ms,
                 rate_limits=rate_limits,
+            )
+            logger.info(
+                "AI provider call complete request_id=%s operation=%s "
+                "provider=%s "
+                "model=%s duration_ms=%s",
+                request_id_context.get(),
+                operation,
+                account.provider,
+                model,
+                call_duration_ms,
             )
             _cooldowns.pop(candidate_id, None)
             return response_text
+        except asyncio.CancelledError:
+            logger.warning(
+                "AI provider call cancelled request_id=%s operation=%s "
+                "provider=%s model=%s duration_ms=%s",
+                request_id_context.get(),
+                operation,
+                account.provider,
+                model,
+                int((time.monotonic() - started) * 1000),
+            )
+            raise
         except Exception as exc:
             last_error = exc
+            had_transient_failure = had_transient_failure or _is_transient(exc)
             json_failure = _is_json_generation_failure(exc)
-            await record_usage(
+            call_duration_ms = int((time.monotonic() - started) * 1000)
+            logger.warning(
+                "AI provider call failed request_id=%s operation=%s "
+                "provider=%s model=%s "
+                "status_code=%s duration_ms=%s error_type=%s",
+                request_id_context.get(),
+                operation,
+                account.provider,
+                model,
+                _error_code(exc),
+                call_duration_ms,
+                type(exc).__name__,
+            )
+            await _record_usage_with_timing(
                 provider=account.provider,
                 account_alias=account.alias,
                 model=model,
@@ -432,7 +600,7 @@ async def generate_json(
                     if json_failure
                     else "error"
                 ),
-                duration_ms=int((time.monotonic() - started) * 1000),
+                duration_ms=call_duration_ms,
                 error_code=_error_code(exc),
                 rate_limits=_rate_limit_headers(
                     getattr(getattr(exc, "response", None), "headers", None)
@@ -445,6 +613,10 @@ async def generate_json(
             )
 
     if last_error is not None:
+        if had_transient_failure:
+            raise AIProviderUnavailableError(
+                "All eligible AI providers are temporarily unavailable."
+            ) from last_error
         raise RuntimeError(
             "All eligible AI provider accounts and models failed or were unavailable."
         ) from last_error
@@ -454,7 +626,7 @@ async def generate_json(
             "monthly budgets and model pricing."
         )
     if skipped_cooldowns:
-        raise RuntimeError(
+        raise AIProviderUnavailableError(
             "All configured AI provider accounts and models are cooling down."
         )
     raise RuntimeError("No eligible AI provider account or model is configured.")

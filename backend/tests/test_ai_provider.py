@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,70 @@ from openai import BadRequestError
 from app.services import ai_provider, ai_usage
 
 _real_budget_check = ai_provider._within_budget
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_gemini_retries_transient_errors_once_with_bounded_backoff(
+    status_code: int,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    errors = [ServerError(status_code, {"error": {"code": status_code}}, None)]
+    calls = []
+    delays = []
+
+    class FakeModels:
+        async def generate_content(self, **kwargs):
+            calls.append(kwargs)
+            if errors:
+                raise errors.pop(0)
+            return SimpleNamespace(text='{"ok": true}')
+
+    fake_client = SimpleNamespace(
+        aio=SimpleNamespace(models=FakeModels())
+    )
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(ai_provider, "_gemini_client", lambda _: fake_client)
+    monkeypatch.setattr(ai_provider.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(ai_provider.random, "uniform", lambda *_: 0)
+    caplog.set_level(logging.WARNING, logger="app.services.ai_provider")
+
+    response = asyncio.run(
+        ai_provider._generate_gemini_content(
+            ai_provider.ProviderAccount("gemini", "test", "test-key"),
+            "gemini-model",
+            "prompt",
+            "document_extraction",
+        )
+    )
+
+    assert response.text == '{"ok": true}'
+    assert len(calls) == 2
+    assert delays == [1]
+    assert f"status_code={status_code}" in caplog.text
+
+
+def test_gemini_client_disables_implicit_sdk_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    options = {}
+
+    def fake_client(**kwargs):
+        options.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(ai_provider.genai, "Client", fake_client)
+    ai_provider._gemini_client.cache_clear()
+    try:
+        ai_provider._gemini_client("test-key")
+    finally:
+        ai_provider._gemini_client.cache_clear()
+
+    assert options["http_options"].timeout == 45_000
+    assert options["http_options"].retry_options.attempts == 1
 
 
 def _configure_accounts(monkeypatch, *providers: str) -> None:
@@ -51,7 +116,9 @@ def test_generate_json_uses_preferred_groq_provider(
     monkeypatch.setenv("AI_USAGE_DB_PATH", str(tmp_path / "usage.sqlite3"))
     calls = []
 
-    async def fake_call(account, model, prompt, response_schema=None):
+    async def fake_call(
+        account, model, prompt, response_schema=None, operation="generate_json"
+    ):
         calls.append((account.provider, model, prompt))
         response = SimpleNamespace(
             usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20)
@@ -94,7 +161,9 @@ def test_generate_json_accepts_fenced_json(
     monkeypatch.setenv("AI_PROVIDER", "groq")
     monkeypatch.setenv("AI_USAGE_DB_PATH", str(tmp_path / "usage.sqlite3"))
 
-    async def fake_call(account, model, prompt, response_schema=None):
+    async def fake_call(
+        account, model, prompt, response_schema=None, operation="generate_json"
+    ):
         response = SimpleNamespace(
             usage=SimpleNamespace(prompt_tokens=5, completion_tokens=5)
         )
@@ -284,7 +353,9 @@ def test_generate_json_fails_over_on_gemini_503(
     monkeypatch.setenv("AI_USAGE_DB_PATH", str(tmp_path / "usage.sqlite3"))
     calls = []
 
-    async def fake_call(account, model, prompt, response_schema=None):
+    async def fake_call(
+        account, model, prompt, response_schema=None, operation="generate_json"
+    ):
         calls.append(account.provider)
         if account.provider == "gemini":
             raise ServerError(
@@ -312,6 +383,38 @@ def test_generate_json_fails_over_on_gemini_503(
     assert [row["status"] for row in report] == ["unavailable", "success"]
 
 
+def test_generate_json_raises_unavailable_when_gemini_exhausts_retries(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    _configure_accounts(monkeypatch, "gemini")
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("AI_USAGE_DB_PATH", str(tmp_path / "usage.sqlite3"))
+
+    async def fail_with_503(
+        account, model, prompt, response_schema=None, operation="generate_json"
+    ):
+        raise ServerError(
+            503,
+            {"error": {"code": 503, "message": "Unavailable"}},
+            None,
+        )
+
+    monkeypatch.setattr(ai_provider, "_call_provider", fail_with_503)
+
+    with pytest.raises(ai_provider.AIProviderUnavailableError):
+        asyncio.run(
+            ai_provider.generate_json(
+                "prompt",
+                gemini_model="gemini-model",
+                groq_model="groq-model",
+            )
+        )
+
+    report = asyncio.run(ai_usage.usage_report("2026-12"))
+    assert report[0]["status"] == "unavailable"
+
+
 def test_generate_json_fails_over_on_groq_invalid_json(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -321,7 +424,9 @@ def test_generate_json_fails_over_on_groq_invalid_json(
     monkeypatch.setenv("AI_USAGE_DB_PATH", str(tmp_path / "usage.sqlite3"))
     calls = []
 
-    async def fake_call(account, model, prompt, response_schema=None):
+    async def fake_call(
+        account, model, prompt, response_schema=None, operation="generate_json"
+    ):
         calls.append(account.provider)
         if account.provider == "groq":
             raise BadRequestError(
