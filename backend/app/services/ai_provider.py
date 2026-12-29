@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import random
 import time
@@ -28,6 +29,7 @@ from app.services.ai_usage import (
 )
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 GEMINI_MAX_ATTEMPTS = 2
 GEMINI_HTTP_TIMEOUT_MS = 45_000
@@ -489,9 +491,21 @@ async def generate_json(
             raise
         except Exception as exc:
             last_error = exc
-            had_transient_failure = had_transient_failure or _is_transient(exc)
+            transient = _is_transient(exc)
+            had_transient_failure = had_transient_failure or transient
             json_failure = _is_json_generation_failure(exc)
             call_duration_ms = int((time.monotonic() - started) * 1000)
+            logger.warning(
+                "AI provider call failed: provider=%s account=%s model=%s operation=%s "
+                "error_type=%s error_code=%s duration_ms=%s",
+                account.provider,
+                account.alias,
+                model,
+                operation,
+                type(exc).__name__,
+                _error_code(exc),
+                call_duration_ms,
+            )
             await _record_usage_with_timing(
                 provider=account.provider,
                 account_alias=account.alias,
@@ -499,7 +513,7 @@ async def generate_json(
                 operation=operation,
                 status=(
                     "unavailable"
-                    if _is_transient(exc)
+                    if transient
                     else "invalid_output"
                     if json_failure
                     else "error"
@@ -510,7 +524,7 @@ async def generate_json(
                     getattr(getattr(exc, "response", None), "headers", None)
                 ),
             )
-            if not _is_transient(exc) and not json_failure:
+            if not transient and not json_failure:
                 raise
             _cooldowns[candidate_id] = (
                 time.monotonic() + _cooldown_seconds(exc)
@@ -530,6 +544,11 @@ async def generate_json(
             "monthly budgets and model pricing."
         )
     if skipped_cooldowns:
+        logger.warning(
+            "AI provider calls skipped during cooldown: operation=%s candidates=%s",
+            operation,
+            len(skipped_cooldowns),
+        )
         raise AIProviderUnavailableError(
             "All configured AI provider accounts and models are cooling down."
         )

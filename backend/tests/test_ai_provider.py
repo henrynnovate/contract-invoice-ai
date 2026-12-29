@@ -382,6 +382,7 @@ def test_generate_json_fails_over_on_gemini_503(
 def test_generate_json_raises_unavailable_when_gemini_exhausts_retries(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     _configure_accounts(monkeypatch, "gemini")
     monkeypatch.setenv("AI_PROVIDER", "gemini")
@@ -409,6 +410,9 @@ def test_generate_json_raises_unavailable_when_gemini_exhausts_retries(
 
     report = asyncio.run(ai_usage.usage_report("2026-12"))
     assert report[0]["status"] == "unavailable"
+    assert "provider=gemini" in caplog.text
+    assert "error_type=ServerError error_code=503" in caplog.text
+    assert "test-key" not in caplog.text
 
 
 def test_generate_json_fails_over_on_groq_invalid_json(
