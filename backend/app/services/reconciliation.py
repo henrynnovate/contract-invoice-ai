@@ -5,7 +5,7 @@ from typing import Any
 # Common column labels used in invoices and purchase orders.
 COLUMN_ALIASES = {
     "description": {
-        "description", "item description", "product", "service",
+        "description", "item description", "item", "product", "service",
         "goods description", "material description"
     },
     "quantity": {"qty", "quantity", "ordered quantity", "invoiced quantity"},

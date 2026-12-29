@@ -22,6 +22,9 @@ CANONICAL_FIELDS = {
     "subtotal": "Total before taxes and additional charges.",
     "tax_amount": "Tax charged on the transaction.",
     "total_amount": "Final amount payable.",
+    "contract_number": "Unique identifier of the agreement or contract.",
+    "contract_effective_date": "Date the contract takes effect.",
+    "contract_expiry_date": "Date the contract expires, if stated.",
 }
 
 PO_REFERENCE_LABELS = {
@@ -31,6 +34,7 @@ PO_REFERENCE_LABELS = {
     "po number",
     "purchase order no",
 }
+FINANCIAL_LABELS = {"subtotal": "subtotal", "tax": "tax_amount", "total": "total_amount"}
 
 
 def _normalize_label(label: str | None) -> str:
@@ -142,6 +146,13 @@ async def normalize_document(extracted_data) -> dict[str, Any]:
         - "Purchase Order Reference" maps to "purchase_order_number".
         - "PO Number" maps to "purchase_order_number".
         - "Purchase Order No." maps to "purchase_order_number".
+    13. For contracts, map an agreement or contract identifier to
+    contract_number, not purchase_order_number or invoice_number.
+    14. Map a contract commencement/effective date to
+        contract_effective_date, not invoice_date.
+    15. Map a contract end/expiry date to contract_expiry_date.
+    16. Preserve contract pricing tables without converting their rates
+        into invoice totals.
 
     Return valid JSON in this format:
 
@@ -220,6 +231,13 @@ async def normalize_document(extracted_data) -> dict[str, Any]:
                 "canonical_field": "purchase_order_number",
                 "confidence": 1.0,
                 "reason": "The source label is a recognized purchase order reference.",
+            }
+        label = _normalize_label(field.original_label).rstrip(":")
+        if label in FINANCIAL_LABELS:
+            valid_mappings[index] = {
+                "canonical_field": FINANCIAL_LABELS[label],
+                "confidence": 1.0,
+                "reason": "The source label explicitly names this financial total.",
             }
 
     # Build output without discarding original fields.

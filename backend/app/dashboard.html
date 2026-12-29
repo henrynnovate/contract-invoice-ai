@@ -520,6 +520,19 @@
                   </button>
                 </div>
               </div>
+              <div class="upload-field">
+                <label id="contract-zone" class="dropzone" for="contract">
+                  <input id="contract" class="file-input" name="contract_file" type="file" accept=".pdf,application/pdf" aria-describedby="contract-hint">
+                  <span class="drop-title">Contract PDF (optional)</span>
+                  <span class="drop-prompt"><strong>Browse files</strong> or drop it here</span>
+                  <span id="contract-hint" class="drop-hint">Check agreed rates and payment terms</span>
+                </label>
+                <div id="contract-selected" class="file-selected" hidden>
+                  <span id="contract-name" class="file-name"></span>
+                  <span id="contract-size" class="file-size"></span>
+                  <button class="remove-file" type="button" data-remove="contract" aria-label="Remove contract PDF">Remove</button>
+                </div>
+              </div>
             </div>
 
             <div class="form-footer">
@@ -754,7 +767,7 @@
       const table = node("table", undefined, "data-table");
       const head = node("thead");
       const headerRow = node("tr");
-      for (const label of ["Difference", "Invoice", "Purchase order", "Delta"]) {
+      for (const label of ["Difference", "Invoice", "Source value", "Delta"]) {
         headerRow.append(node("th", label));
       }
       head.append(headerRow);
@@ -762,9 +775,11 @@
       for (const finding of discrepancies) {
         const row = node("tr");
         row.append(
-          node("td", formatLabel(finding.field)),
+          node("td", `${formatLabel(finding.field)}${finding.message ? ` — ${finding.message}` : ""}`),
           node("td", finding.invoice_value ?? "Unavailable"),
-          node("td", finding.purchase_order_value ?? "Unavailable"),
+          node("td", finding.source_type === "contract"
+            ? `${finding.contract_value ?? "Unavailable"}${finding.source_page ? ` (contract p. ${finding.source_page})` : ""}${finding.source_quote ? ` — ${finding.source_quote}` : ""}`
+            : finding.purchase_order_value ?? "Unavailable"),
           node("td", finding.difference ?? "-"),
         );
         body.append(row);
@@ -974,6 +989,9 @@
         const copy = node("div", undefined, "check-copy");
         copy.append(node("strong", formatLabel(check.check || check.field_name || type)));
         copy.append(node("p", check.message || "Check completed."));
+        if (check.contract_source?.quote) {
+          copy.append(node("p", `Contract p. ${check.contract_source.page_number}: ${check.contract_source.quote}`));
+        }
         row.append(copy, badge(check.status));
         if (check.check === "line_items" && check.details && check.details.length) {
           for (const item of check.details) {
@@ -1047,6 +1065,9 @@
       }
 
       renderChecks(root, checks, "Purchase order comparison", "Reconciliation");
+      if (data.contract_report) {
+        renderChecks(root, data.contract_report.checks || [], "Contract comparison", "Contract");
+      }
       renderChecks(
         root,
         data.invoice?.financial_report?.checks || [],
@@ -1077,8 +1098,10 @@
 
     bindDropzone("invoice", "invoice-zone");
     bindDropzone("po", "po-zone");
+    bindDropzone("contract", "contract-zone");
     $("invoice").addEventListener("change", () => refreshUploadState("invoice"));
     $("po").addEventListener("change", () => refreshUploadState("po"));
+    $("contract").addEventListener("change", () => refreshUploadState("contract"));
 
     document.querySelectorAll("[data-remove]").forEach(button => {
       button.addEventListener("click", () => {
@@ -1092,8 +1115,10 @@
     $("clear-button").addEventListener("click", () => {
       $("invoice").value = "";
       $("po").value = "";
+      $("contract").value = "";
       refreshUploadState("invoice");
       refreshUploadState("po");
+      refreshUploadState("contract");
       showMessage("");
     });
 

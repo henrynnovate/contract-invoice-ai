@@ -6,6 +6,50 @@ from typing import Any
 from app.services.review_store import DB_PATH
 
 
+def find_completed_contract_reconciliation(
+    invoice_hash: str, purchase_order_hash: str, contract_hash: str,
+) -> bool:
+    if not DB_PATH.exists():
+        return False
+    connection = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'completed_contract_reconciliations'"
+        ).fetchone()
+        if not exists:
+            return False
+        return connection.execute(
+            "SELECT 1 FROM completed_contract_reconciliations WHERE invoice_hash = ? AND purchase_order_hash = ? AND contract_hash = ?",
+            (invoice_hash, purchase_order_hash, contract_hash),
+        ).fetchone() is not None
+    finally:
+        connection.close()
+
+
+def record_completed_contract_reconciliation(
+    invoice_hash: str, purchase_order_hash: str, contract_hash: str,
+) -> None:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS completed_contract_reconciliations (
+                invoice_hash TEXT NOT NULL,
+                purchase_order_hash TEXT NOT NULL,
+                contract_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (invoice_hash, purchase_order_hash, contract_hash)
+            )
+        """)
+        connection.execute(
+            "INSERT OR IGNORE INTO completed_contract_reconciliations (invoice_hash, purchase_order_hash, contract_hash) VALUES (?, ?, ?)",
+            (invoice_hash, purchase_order_hash, contract_hash),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def find_completed_reconciliation(
     invoice_hash: str,
     purchase_order_hash: str,

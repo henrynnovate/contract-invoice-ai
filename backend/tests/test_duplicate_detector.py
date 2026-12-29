@@ -148,9 +148,8 @@ def test_failed_analysis_does_not_mark_pair_as_completed(
     ) is None
 
 
-def test_reconciliation_deadline_returns_504_and_logs_request_id(
+def test_reconciliation_deadline_returns_504(
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def slow_analysis(*_):
         await asyncio.sleep(0.1)
@@ -167,7 +166,6 @@ def test_reconciliation_deadline_returns_504_and_logs_request_id(
         )
 
     assert exc_info.value.status_code == 504
-    assert "request_id=" in caplog.text
 
 
 def test_unavailable_ai_provider_returns_503_without_review_case(

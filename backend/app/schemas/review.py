@@ -22,8 +22,13 @@ class ReviewDecision(str, Enum):
 
 class Discrepancy(BaseModel):
     field: str
+    message: Optional[str] = None
     invoice_value: Optional[str] = None
     purchase_order_value: Optional[str] = None
+    contract_value: Optional[str] = None
+    source_type: str = "purchase_order"
+    source_page: Optional[int] = None
+    source_quote: Optional[str] = None
     difference: Optional[str] = None
 
 
@@ -41,6 +46,7 @@ class ReviewItem(BaseModel):
 
     invoice_filename: str
     purchase_order_filename: str
+    contract_filename: Optional[str] = None
 
     invoice_number: Optional[str] = None
     purchase_order_number: Optional[str] = None
@@ -49,6 +55,7 @@ class ReviewItem(BaseModel):
     item_description: Optional[str] = None
     invoice_row: Optional[int] = None
     purchase_order_row: Optional[int] = None
+    contract_row: Optional[int] = None
 
     discrepancies: list[Discrepancy] = Field(
         default_factory=list

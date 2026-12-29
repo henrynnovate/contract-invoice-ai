@@ -1,33 +1,31 @@
 
 import asyncio
-import logging
-import os
 import hashlib
 import json
-import time
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, UploadFile, File, HTTPException
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from app.services.pdf_extractor import extract_pdf_text
 from app.services.ai_extractor import extract_document_data
 from app.services.evidence_verifier import verify_evidence
+from app.services.evidence_verifier import split_pages
 from app.services.normalizer import normalize_document
 from app.services.financial_validator import validate_financials
 from app.services.reconciliation import reconcile_documents
-from app.services.review_service import build_review_items
+from app.services.review_service import build_review_items, build_contract_review_items, build_financial_review_items
+from app.services.contract_comparison import compare_contract
+from app.services.contract_cache import load_contract_analysis, save_contract_analysis
 from app.services.review_store import save_review_items
 from app.services.duplicate_detector import (
     check_duplicate_invoice,
     find_completed_reconciliation,
+    find_completed_contract_reconciliation,
     record_completed_reconciliation,
+    record_completed_contract_reconciliation,
 )
-from app.services.ai_provider import (
-    AIProviderUnavailableError,
-    request_id_context,
-)
-
-logger = logging.getLogger(__name__)
+from app.services.ai_provider import AIProviderUnavailableError
 
 router = APIRouter(
     prefix="/documents",
@@ -36,48 +34,6 @@ router = APIRouter(
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
 RECONCILIATION_TIMEOUT_SECONDS = 120
-PDF_HEADER_PREVIEW_LINES = 30
-
-
-def _log_pdf_header_preview(filename: str, document_text: str) -> None:
-    if os.getenv("DEBUG_PDF_HEADER", "").strip().lower() not in {
-        "1",
-        "true",
-        "yes",
-    }:
-        return
-
-    preview = "\n".join(document_text.splitlines()[:PDF_HEADER_PREVIEW_LINES])
-    print(
-        f"Extracted text preview for {filename} "
-        f"(first {PDF_HEADER_PREVIEW_LINES} lines):\n{preview}",
-        flush=True,
-    )
-
-
-def _extract_pdf_text_timed(file_bytes: bytes) -> str:
-    started = time.perf_counter()
-    try:
-        return extract_pdf_text(file_bytes)
-    finally:
-        logger.info(
-            "Processing stage finished request_id=%s "
-            "stage=pdf_text_extraction duration_ms=%.1f",
-            request_id_context.get(),
-            (time.perf_counter() - started) * 1000,
-        )
-
-
-def _log_database_duration(operation: str, started: float) -> None:
-    logger.info(
-        "Database operation finished request_id=%s operation=%s "
-        "duration_ms=%.1f",
-        request_id_context.get(),
-        operation,
-        (time.perf_counter() - started) * 1000,
-    )
-
-
 @router.post("/extract")
 async def extract_document(file: UploadFile = File(...)):
 
@@ -102,7 +58,7 @@ async def extract_document(file: UploadFile = File(...)):
         )
 
     try:
-        extracted_text = _extract_pdf_text_timed(file_bytes)
+        extracted_text = extract_pdf_text(file_bytes)
 
     except Exception:
         raise HTTPException(
@@ -147,8 +103,7 @@ async def analyze_invoice(file: UploadFile = File(...)):
         )
 
     try:
-        document_text = _extract_pdf_text_timed(file_bytes)
-        _log_pdf_header_preview(file.filename, document_text)
+        document_text = extract_pdf_text(file_bytes)
 
         if not document_text:
             raise HTTPException(
@@ -183,14 +138,12 @@ async def analyze_invoice(file: UploadFile = File(...)):
         raise
 
     except AIProviderUnavailableError as exc:
-        logger.warning("AI providers unavailable during invoice analysis.")
         raise HTTPException(
             status_code=503,
             detail="AI providers are temporarily unavailable. Please try again shortly.",
         ) from exc
 
     except Exception:
-        logger.exception("Invoice analysis failed")
         raise HTTPException(
             status_code=502,
             detail="Invoice analysis failed."
@@ -199,6 +152,7 @@ async def analyze_invoice(file: UploadFile = File(...)):
 async def _reconcile_documents(
     invoice_file: UploadFile,
     purchase_order_file: UploadFile,
+    contract_file: UploadFile | None = None,
 ):
     async def read_uploaded_pdf(file: UploadFile) -> tuple[str, bytes]:
         if not file.filename or not file.filename.lower().endswith(".pdf"):
@@ -224,8 +178,7 @@ async def _reconcile_documents(
         return file.filename, file_bytes
 
     async def analyze_uploaded_pdf(filename: str, file_bytes: bytes):
-        document_text = _extract_pdf_text_timed(file_bytes)
-        _log_pdf_header_preview(filename, document_text)
+        document_text = extract_pdf_text(file_bytes)
 
         if not document_text:
             raise HTTPException(
@@ -262,22 +215,19 @@ async def _reconcile_documents(
 
         invoice_hash = hashlib.sha256(invoice_bytes).hexdigest()
         po_hash = hashlib.sha256(purchase_order_bytes).hexdigest()
+        contract_filename = None
+        contract_bytes = None
+        contract_hash = None
+        if contract_file is not None:
+            contract_filename, contract_bytes = await read_uploaded_pdf(contract_file)
+            contract_hash = hashlib.sha256(contract_bytes).hexdigest()
 
-        started = time.perf_counter()
-        try:
-            previous_reconciliation = find_completed_reconciliation(
-                invoice_hash=invoice_hash,
-                purchase_order_hash=po_hash,
-            )
-        finally:
-            _log_database_duration("completed_reconciliation_lookup", started)
+        previous_reconciliation = (
+            find_completed_reconciliation(invoice_hash=invoice_hash, purchase_order_hash=po_hash)
+            if contract_file is None else None
+        )
 
         if previous_reconciliation:
-            logger.info(
-                "Completed invoice/PO reconciliation re-upload detected "
-                "request_id=%s",
-                request_id_context.get(),
-            )
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -285,36 +235,47 @@ async def _reconcile_documents(
                     "or review case was created."
                 ),
             )
+        if contract_hash and find_completed_contract_reconciliation(invoice_hash, po_hash, contract_hash):
+            raise HTTPException(
+                status_code=409,
+                detail="This exact invoice, PO, and contract combination was already processed. No new analysis or review case was created.",
+            )
 
         invoice = await analyze_uploaded_pdf(invoice_filename, invoice_bytes)
         purchase_order = await analyze_uploaded_pdf(
             purchase_order_filename,
             purchase_order_bytes,
         )
+        contract = None
+        contract_report = None
+        if contract_hash is not None:
+            cached_contract = load_contract_analysis(contract_hash)
+            if cached_contract is None:
+                contract = await analyze_uploaded_pdf(contract_filename, contract_bytes)
+                save_contract_analysis(contract_hash, contract)
+            else:
+                contract = {"filename": contract_filename, "file_bytes": contract_bytes, **cached_contract}
+            contract_text = extract_pdf_text(contract_bytes)
+            verified_fields = {
+                result["field_name"] for result in contract["evidence"]["results"]
+                if result["status"] == "verified"
+            }
+            contract_report = compare_contract(
+                invoice["normalized"], contract["normalized"],
+                split_pages(contract_text), verified_fields,
+            )
 
-        started = time.perf_counter()
-        try:
-            duplicate_report = check_duplicate_invoice(
-                normalized_invoice=invoice["normalized"],
-                file_bytes=invoice["file_bytes"],
-                filename=invoice["filename"],
-            )
-        finally:
-            _log_database_duration("invoice_duplicate_detection", started)
+        duplicate_report = check_duplicate_invoice(
+            normalized_invoice=invoice["normalized"],
+            file_bytes=invoice["file_bytes"],
+            filename=invoice["filename"],
+        )
 
-        started = time.perf_counter()
-        try:
-            reconciliation_report = reconcile_documents(
-                invoice=invoice["normalized"],
-                purchase_order=purchase_order["normalized"],
-            )
-        finally:
-            logger.info(
-                "Processing stage finished request_id=%s "
-                "stage=document_reconciliation duration_ms=%.1f",
-                request_id_context.get(),
-                (time.perf_counter() - started) * 1000,
-            )
+        reconciliation_report = reconcile_documents(
+            invoice=invoice["normalized"],
+            purchase_order=purchase_order["normalized"],
+        )
+        financial_report = validate_financials(invoice["normalized"])
 
         review_items = build_review_items(
             reconciliation_report=reconciliation_report,
@@ -323,12 +284,23 @@ async def _reconcile_documents(
             invoice_filename=invoice_filename,
             purchase_order_filename=purchase_order_filename,
         )
+        review_items.extend(build_financial_review_items(
+            financial_report, invoice["normalized"], invoice_filename,
+            purchase_order_filename,
+        ))
+        if contract_report is not None:
+            review_items.extend(build_contract_review_items(
+                contract_report, invoice["normalized"], invoice_filename,
+                purchase_order_filename, contract["filename"],
+            ))
 
         for item in review_items:
             identity = json.dumps(
                 {
                     "invoice_hash": invoice_hash,
                     "po_hash": po_hash,
+                    "contract_hash": contract_hash,
+                    "source_type": item.discrepancies[0].source_type if item.discrepancies else None,
                     "invoice_row": item.invoice_row,
                     "purchase_order_row": item.purchase_order_row,
                     "item_description": item.item_description,
@@ -340,11 +312,7 @@ async def _reconcile_documents(
             )
             item.id = uuid5(NAMESPACE_URL, identity)
 
-        started = time.perf_counter()
-        try:
-            review_items = save_review_items(review_items)
-        finally:
-            _log_database_duration("review_items_write", started)
+        review_items = save_review_items(review_items)
 
         response = {
             "invoice": {
@@ -354,7 +322,7 @@ async def _reconcile_documents(
                 ),
                 "normalized_data": invoice["normalized"],
                 "evidence_report": invoice["evidence"],
-                "financial_report": validate_financials(invoice["normalized"]),
+                "financial_report": financial_report,
             },
             "purchase_order": {
                 "filename": purchase_order["filename"],
@@ -371,17 +339,24 @@ async def _reconcile_documents(
                 for item in review_items
             ],
         }
+        if contract is not None:
+            response["contract"] = {
+                "filename": contract["filename"],
+                "extracted_data": contract["extracted"].model_dump(mode="json"),
+                "normalized_data": contract["normalized"],
+                "evidence_report": contract["evidence"],
+            }
+            response["contract_report"] = contract_report
 
-        started = time.perf_counter()
-        try:
+        if contract is None:
             record_completed_reconciliation(
                 invoice_hash=invoice_hash,
                 purchase_order_hash=po_hash,
                 invoice_filename=invoice_filename,
                 purchase_order_filename=purchase_order_filename,
             )
-        finally:
-            _log_database_duration("completed_reconciliation_write", started)
+        else:
+            record_completed_contract_reconciliation(invoice_hash, po_hash, contract_hash)
 
         return response
 
@@ -389,20 +364,12 @@ async def _reconcile_documents(
         raise
 
     except AIProviderUnavailableError as exc:
-        logger.warning(
-            "AI providers unavailable during reconciliation request_id=%s",
-            request_id_context.get(),
-        )
         raise HTTPException(
             status_code=503,
             detail="AI providers are temporarily unavailable. Please try again shortly.",
         ) from exc
 
     except Exception:
-        logger.exception(
-            "Document reconciliation failed request_id=%s",
-            request_id_context.get(),
-        )
         raise HTTPException(
             status_code=502,
             detail="Document reconciliation failed."
@@ -413,22 +380,18 @@ async def _reconcile_documents(
 async def reconcile_invoice_with_purchase_order(
     invoice_file: UploadFile = File(...),
     purchase_order_file: UploadFile = File(...),
+    contract_file: UploadFile | None = File(None),
 ):
-    request_id = uuid4().hex[:12]
-    request_token = request_id_context.set(request_id)
-    endpoint_started = time.perf_counter()
-
+    # FastAPI supplies None for an omitted file; direct Python callers see the File default.
+    if not isinstance(contract_file, StarletteUploadFile):
+        contract_file = None
     try:
         return await asyncio.wait_for(
-            _reconcile_documents(invoice_file, purchase_order_file),
+            _reconcile_documents(invoice_file, purchase_order_file, contract_file)
+            if contract_file is not None else _reconcile_documents(invoice_file, purchase_order_file),
             timeout=RECONCILIATION_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError as exc:
-        logger.warning(
-            "Reconciliation deadline exceeded request_id=%s timeout_seconds=%s",
-            request_id,
-            RECONCILIATION_TIMEOUT_SECONDS,
-        )
         raise HTTPException(
             status_code=504,
             detail=(
@@ -436,11 +399,3 @@ async def reconcile_invoice_with_purchase_order(
                 "No new review case was created."
             ),
         ) from exc
-    finally:
-        logger.info(
-            "Processing stage finished request_id=%s "
-            "stage=reconcile_endpoint_total duration_ms=%.1f",
-            request_id,
-            (time.perf_counter() - endpoint_started) * 1000,
-        )
-        request_id_context.reset(request_token)

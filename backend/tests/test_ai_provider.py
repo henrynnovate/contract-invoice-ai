@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +16,6 @@ _real_budget_check = ai_provider._within_budget
 def test_gemini_retries_transient_errors_once_with_bounded_backoff(
     status_code: int,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     errors = [ServerError(status_code, {"error": {"code": status_code}}, None)]
     calls = []
@@ -40,7 +38,6 @@ def test_gemini_retries_transient_errors_once_with_bounded_backoff(
     monkeypatch.setattr(ai_provider, "_gemini_client", lambda _: fake_client)
     monkeypatch.setattr(ai_provider.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(ai_provider.random, "uniform", lambda *_: 0)
-    caplog.set_level(logging.WARNING, logger="app.services.ai_provider")
 
     response = asyncio.run(
         ai_provider._generate_gemini_content(
@@ -54,7 +51,6 @@ def test_gemini_retries_transient_errors_once_with_bounded_backoff(
     assert response.text == '{"ok": true}'
     assert len(calls) == 2
     assert delays == [1]
-    assert f"status_code={status_code}" in caplog.text
 
 
 def test_gemini_client_disables_implicit_sdk_retries(

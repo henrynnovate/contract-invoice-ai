@@ -9,3 +9,4 @@ pytest
 httpx
 openai
 google-genai
+aiohttp>=3.11,<4
