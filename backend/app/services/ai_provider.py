@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -27,6 +28,7 @@ from app.services.ai_usage import (
     load_json_setting,
     record_usage,
 )
+from app.services.request_context import request_id
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -254,6 +256,14 @@ def _rate_limit_headers(headers: Any) -> dict[str, str | None] | None:
     return result if any(value is not None for value in result.values()) else None
 
 
+def _safe_limit(value: str | None) -> str:
+    """Log only short numeric limit values, never arbitrary response text."""
+    if value is None:
+        return "-"
+    value = value.strip()
+    return value if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h)?", value) else "-"
+
+
 async def _generate_gemini_content(
     account: ProviderAccount,
     model: str,
@@ -288,6 +298,11 @@ async def _generate_gemini_content(
                 GEMINI_RETRY_BASE_SECONDS * (2 ** (attempt - 1)),
             )
             delay = delay_cap + random.uniform(0, min(0.25, delay_cap / 4))
+            logger.warning(
+                "Gemini retry scheduled: request_id=%s operation=%s model=%s "
+                "attempt=%s error_code=%s delay_ms=%s",
+                request_id.get(), operation, model, attempt, status_code, int(delay * 1000),
+            )
             await asyncio.sleep(delay)
 
     raise RuntimeError("Gemini retry loop ended unexpectedly.")
@@ -454,12 +469,30 @@ async def generate_json(
         cooldown_until = _cooldowns.get(candidate_id, 0)
         if cooldown_until > now:
             skipped_cooldowns.append(candidate_id)
+            logger.warning(
+                "AI candidate skipped: request_id=%s operation=%s candidate=%s/%s "
+                "provider=%s model=%s reason=cooldown remaining_ms=%s",
+                request_id.get(), operation, candidate_number, len(candidates),
+                account.provider, model, int((cooldown_until - now) * 1000),
+            )
             continue
         if not await _within_budget(account, model):
             skipped_budgets.append(candidate_id)
+            logger.warning(
+                "AI candidate skipped: request_id=%s operation=%s candidate=%s/%s "
+                "provider=%s model=%s reason=budget",
+                request_id.get(), operation, candidate_number, len(candidates),
+                account.provider, model,
+            )
             continue
 
         started = time.monotonic()
+        logger.warning(
+            "AI candidate started: request_id=%s operation=%s candidate=%s/%s "
+            "provider=%s model=%s",
+            request_id.get(), operation, candidate_number, len(candidates),
+            account.provider, model,
+        )
         try:
             response_text, response, rate_limits = await _call_provider(
                 account,
@@ -486,6 +519,12 @@ async def generate_json(
                 rate_limits=rate_limits,
             )
             _cooldowns.pop(candidate_id, None)
+            logger.warning(
+                "AI candidate succeeded: request_id=%s operation=%s provider=%s model=%s "
+                "duration_ms=%s input_tokens=%s output_tokens=%s usage_available=%s",
+                request_id.get(), operation, account.provider, model, call_duration_ms,
+                input_tokens, output_tokens, usage_available,
+            )
             return response_text
         except asyncio.CancelledError:
             raise
@@ -495,9 +534,15 @@ async def generate_json(
             had_transient_failure = had_transient_failure or transient
             json_failure = _is_json_generation_failure(exc)
             call_duration_ms = int((time.monotonic() - started) * 1000)
+            limits = _rate_limit_headers(
+                getattr(getattr(exc, "response", None), "headers", None)
+            ) or {}
             logger.warning(
-                "AI provider call failed: provider=%s account=%s model=%s operation=%s "
-                "error_type=%s error_code=%s duration_ms=%s",
+                "AI provider call failed: request_id=%s provider=%s account=%s model=%s operation=%s "
+                "error_type=%s error_code=%s duration_ms=%s "
+                "retry_after=%s remaining_requests=%s remaining_tokens=%s "
+                "reset_requests=%s reset_tokens=%s",
+                request_id.get(),
                 account.provider,
                 account.alias,
                 model,
@@ -505,6 +550,11 @@ async def generate_json(
                 type(exc).__name__,
                 _error_code(exc),
                 call_duration_ms,
+                _safe_limit(limits.get("retry_after")),
+                _safe_limit(limits.get("remaining_requests")),
+                _safe_limit(limits.get("remaining_tokens")),
+                _safe_limit(limits.get("reset_requests")),
+                _safe_limit(limits.get("reset_tokens")),
             )
             await _record_usage_with_timing(
                 provider=account.provider,
@@ -520,9 +570,7 @@ async def generate_json(
                 ),
                 duration_ms=call_duration_ms,
                 error_code=_error_code(exc),
-                rate_limits=_rate_limit_headers(
-                    getattr(getattr(exc, "response", None), "headers", None)
-                ),
+                rate_limits=limits or None,
             )
             if not transient and not json_failure:
                 raise
@@ -531,6 +579,11 @@ async def generate_json(
             )
 
     if last_error is not None:
+        logger.warning(
+            "AI candidates exhausted: request_id=%s operation=%s failures=present "
+            "skipped_cooldowns=%s skipped_budgets=%s",
+            request_id.get(), operation, len(skipped_cooldowns), len(skipped_budgets),
+        )
         if had_transient_failure:
             raise AIProviderUnavailableError(
                 "All eligible AI providers are temporarily unavailable."
@@ -545,7 +598,8 @@ async def generate_json(
         )
     if skipped_cooldowns:
         logger.warning(
-            "AI provider calls skipped during cooldown: operation=%s candidates=%s",
+            "AI provider calls skipped during cooldown: request_id=%s operation=%s candidates=%s",
+            request_id.get(),
             operation,
             len(skipped_cooldowns),
         )

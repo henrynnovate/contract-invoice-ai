@@ -6,8 +6,10 @@ import pytest
 from google.genai.errors import ServerError
 from httpx2 import Request, Response
 from openai import BadRequestError
+from fastapi.testclient import TestClient
 
 from app.services import ai_provider, ai_usage
+from app.main import app
 
 _real_budget_check = ai_provider._within_budget
 
@@ -92,6 +94,22 @@ def _configure_accounts(monkeypatch, *providers: str) -> None:
         lambda provider, _: [f"{provider}-model"],
     )
     monkeypatch.setattr(ai_provider, "_within_budget", lambda *_: _async_true())
+
+
+def test_document_request_logs_share_response_id(caplog: pytest.LogCaptureFixture) -> None:
+    response = TestClient(app).post("/documents/reconcile")
+    correlation_id = response.headers["X-Request-ID"]
+
+    assert response.status_code == 422
+    assert len(correlation_id) == 12
+    assert f"Document request started: request_id={correlation_id}" in caplog.text
+    assert f"Document request finished: request_id={correlation_id} status=422" in caplog.text
+
+
+def test_rate_limit_log_values_reject_arbitrary_text() -> None:
+    assert ai_provider._safe_limit("12.5s") == "12.5s"
+    assert ai_provider._safe_limit("4m") == "4m"
+    assert ai_provider._safe_limit("secret\nmessage") == "-"
 
 
 async def _async_true() -> bool:
