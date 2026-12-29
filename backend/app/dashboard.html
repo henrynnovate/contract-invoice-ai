@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#10271e">
+  <meta name="theme-color" content="#0c251d">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230c251d'/%3E%3Cpath d='M20 14h20l7 7v29H20z' fill='none' stroke='%23d7f77c' stroke-width='4'/%3E%3Cpath d='M25 32h15M25 40h11' stroke='%23d7f77c' stroke-width='4'/%3E%3C/svg%3E">
   <title>Reconciliation workspace - Contract &amp; Invoice AI</title>
   <style>
     :root {
@@ -17,12 +18,12 @@
       --muted: #748078;
       --line: #e4e9e3;
       --surface: #ffffff;
-      --canvas: #f4f6f2;
-      --forest: #10271e;
+      --canvas: #f3f5ef;
+      --forest: #0c251d;
       --forest-soft: #1b3a2c;
       --green: #1f7652;
       --green-dark: #16593e;
-      --lime: #d3f27a;
+      --lime: #d7f77c;
       --mint: #e8f4ec;
       --blue: #426d9e;
       --blue-soft: #edf4fb;
@@ -261,6 +262,59 @@
     .loading-state { padding: 20px 4px; color: #829087; font-size: .74rem; }
     .footer { padding: 21px 0 0; color: #8b968e; font-size: .66rem; text-align: center; }
 
+    /* Presentation surface: stronger hierarchy, clearer steps, quieter data. */
+    body { background: radial-gradient(circle at 84% 3%, #e6efdc 0, transparent 34%), var(--canvas); }
+    .sidebar { background: radial-gradient(circle at -18% 0%, rgba(215,247,124,.19), transparent 38%), linear-gradient(175deg, #102f24, #091d17); }
+    .brand-mark { border-radius: 13px; box-shadow: 0 8px 24px rgba(215,247,124,.19); }
+    .nav-link.active { background: rgba(215,247,124,.12); border-color: rgba(215,247,124,.18); }
+    main { max-width: 1570px; width: 100%; margin: 0 auto; }
+    .topbar { border-bottom-color: #dce5d8; }
+    .page-heading { position: relative; overflow: hidden; align-items: center; min-height: 212px; margin: 24px 0 20px; padding: 32px clamp(25px, 3vw, 44px); border: 1px solid #dce7d7; border-radius: 24px; background: linear-gradient(118deg, #fff 0%, #f7fbf3 62%, #ecf5e6 100%); box-shadow: 0 22px 55px rgba(25,65,38,.06); }
+    .page-heading::after { position: absolute; right: -78px; top: -122px; width: 365px; height: 365px; border: 1px solid #cfe2c5; border-radius: 50%; box-shadow: 0 0 0 42px rgba(133,182,111,.055), 0 0 0 94px rgba(133,182,111,.038); content: ""; pointer-events: none; }
+    .page-heading > * { position: relative; z-index: 1; }
+    .eyebrow { color: #377b51; }
+    h1 { max-width: 750px; font-size: clamp(2.5rem, 4.3vw, 4.45rem); line-height: .99; letter-spacing: -.06em; }
+    .page-description { max-width: 610px; font-size: .92rem; }
+    .heading-tag { align-self: flex-start; background: #eef8e8; border-color: #d5e8cc; color: #28623f; }
+    .metric-grid { gap: 15px; }
+    .metric-card { min-height: 105px; border-radius: 17px; background: rgba(255,255,255,.9); box-shadow: 0 12px 28px rgba(22,55,31,.035); transition: transform .2s ease, box-shadow .2s ease; }
+    .metric-card:hover { transform: translateY(-3px); box-shadow: 0 17px 32px rgba(22,55,31,.075); }
+    .metric-value { font-size: 1.55rem; }
+    .workspace-grid { grid-template-columns: minmax(0, 1.58fr) minmax(280px, .82fr); gap: 18px; }
+    .upload-panel { border-color: #dce6d8; }
+    .panel-heading h2 { font-size: 1.28rem; }
+    .step-number { width: 35px; height: 35px; border-radius: 11px; }
+    .upload-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .upload-field:last-child { grid-column: 1 / -1; }
+    .upload-field:last-child .dropzone { min-height: 116px; flex-direction: row; flex-wrap: wrap; gap: 0 10px; }
+    .upload-field:last-child .drop-title { margin-top: 0; }
+    .upload-field:last-child .drop-prompt { margin-top: 0; }
+    .upload-field:last-child .drop-hint { flex-basis: 100%; margin-top: 4px; }
+    .dropzone { border-width: 1.5px; border-radius: 16px; background: linear-gradient(145deg, #fbfdf9, #f5f9f2); }
+    .dropzone:hover, .dropzone:focus-within, .dropzone.dragover { border-color: #438c5d; background: #f1faed; box-shadow: inset 0 0 0 1px rgba(67,140,93,.17); }
+    .dropzone.has-file { border-style: solid; border-color: #8bc29a; background: #eff8ed; }
+    .drop-title { font-size: .86rem; }
+    .btn-primary { color: #10271e; background: var(--lime); box-shadow: 0 7px 20px rgba(126,169,55,.2); }
+    .btn-primary:hover:not(:disabled) { background: #c7ee60; }
+    .spinner { border-color: rgba(16,39,30,.2); border-top-color: #10271e; }
+    .workflow-panel { background: radial-gradient(circle at 95% 3%, rgba(215,247,124,.17), transparent 37%), linear-gradient(150deg, #194432, #0c251d 70%); }
+    .workflow-panel h2 { max-width: 280px; font-size: 1.75rem; }
+    .workflow-step { padding: 8px 0; }
+    .workflow-step-number { border-radius: 50%; }
+    .workflow-step.is-active .workflow-step-number { color: #10271e; border-color: var(--lime); background: var(--lime); box-shadow: 0 0 0 5px rgba(215,247,124,.13); }
+    .workflow-step.is-complete .workflow-step-number { color: var(--lime); border-color: var(--lime); }
+    .progress-panel { margin-top: 18px; padding: 17px 19px; border: 1px solid #cfe2ca; border-radius: 14px; background: #f4fbef; }
+    .progress-top { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; }
+    .progress-top strong { color: #244b31; font-size: .78rem; }
+    .progress-top span { color: #55705b; font-size: .7rem; font-variant-numeric: tabular-nums; }
+    .progress-track { height: 7px; overflow: hidden; margin: 13px 0 10px; border-radius: 99px; background: #dbead4; }
+    .progress-bar { width: 22%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #4eaa6e, #b8df64); transform-origin: left center; }
+    .progress-panel p { margin: 0; color: #64796a; font-size: .7rem; line-height: 1.5; }
+    .results-panel { border-color: #d3e6d0; box-shadow: 0 20px 48px rgba(29,83,43,.075); }
+    .results-header h2 { font-size: 1.5rem; }
+    .review-card { transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+    .review-card:hover { transform: translateY(-2px); border-color: #c9dec8; box-shadow: 0 10px 24px rgba(25,65,38,.06); }
+
     .pill { display: inline-flex; min-height: 25px; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 99px; color: #68766d; background: #f0f3ef; font-size: .64rem; font-weight: 750; line-height: 1.15; white-space: nowrap; }
     .pill::before { width: 6px; height: 6px; border-radius: 50%; background: currentColor; content: ""; opacity: .75; }
     .pill.passed, .pill.new, .pill.accepted, .pill.verified { color: #276843; background: #e9f5eb; }
@@ -332,6 +386,19 @@
       .decision-form { grid-template-columns: minmax(0,1fr); padding: 12px; }
       .decision-form .btn { width: 100%; }
       .check-row { padding: 11px 12px; }
+    }
+    @media (max-width: 820px) {
+      .page-heading { min-height: 0; }
+      .workspace-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 620px) {
+      .page-heading { margin-top: 14px; padding: 25px 21px; }
+      .page-heading::after { width: 220px; height: 220px; right: -120px; top: -95px; }
+      h1 { font-size: clamp(2.35rem, 10vw, 3.35rem); }
+      .upload-field:last-child { grid-column: auto; }
+      .upload-field:last-child .dropzone { min-height: 145px; flex-direction: column; gap: 0; }
+      .upload-field:last-child .drop-title { margin-top: 13px; }
+      .upload-field:last-child .drop-prompt { margin-top: 5px; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
@@ -415,8 +482,8 @@
       <section class="page-heading" aria-labelledby="page-title">
         <div>
           <p class="eyebrow">Contract &amp; invoice intelligence</p>
-          <h1 id="page-title">Reconciliation workspace</h1>
-          <p class="page-description">Compare an invoice with its purchase order, validate the numbers, and send only the discrepancies that need a human decision to your review queue.</p>
+          <h1 id="page-title">Every document.<br>One clear decision.</h1>
+          <p class="page-description">Bring the invoice, purchase order, and contract together. See what matches, what changed, and the evidence behind every decision.</p>
         </div>
         <div class="heading-tag">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -463,7 +530,7 @@
               <span class="step-number">01</span>
               <div>
                 <h2>Start a reconciliation</h2>
-                <p>Add both documents to compare invoice details against the purchase order.</p>
+                <p>Add an invoice and purchase order. Include a contract to verify agreed rates and terms.</p>
               </div>
             </div>
             <span class="required-label">2 PDFs required</span>
@@ -555,6 +622,11 @@
               </div>
             </div>
           </form>
+          <div id="progress-panel" class="progress-panel" role="status" aria-live="polite" hidden>
+            <div class="progress-top"><strong id="progress-label">Analyzing documents</strong><span id="progress-time">0:00 elapsed</span></div>
+            <div class="progress-track" aria-hidden="true"><div class="progress-bar"></div></div>
+            <p id="progress-detail">AI extraction and verification can take up to 2 minutes. Keep this page open.</p>
+          </div>
           <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
         </article>
 
@@ -624,9 +696,60 @@
     </main>
   </div>
 
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/gsap.min.js"></script>
   <script>
     const $ = id => document.getElementById(id);
     let reviewItems = [];
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let progressTimer = null;
+
+    function animateEntrance() {
+      if (!window.gsap || reducedMotion.matches) return;
+      gsap.timeline({ defaults: { ease: "power2.out" } })
+        .from(".page-heading > div", { y: 18, opacity: 0, duration: .55, stagger: .09 })
+        .from(".metric-card", { y: 14, opacity: 0, duration: .42, stagger: .08 }, "-=.25")
+        .from([".upload-panel", ".workflow-panel"], { y: 18, opacity: 0, duration: .5, stagger: .12 }, "-=.24");
+    }
+
+    function animateReveal(target, children = null) {
+      if (!window.gsap || reducedMotion.matches) return;
+      gsap.from(target, { y: 13, opacity: 0, duration: .42, ease: "power2.out", clearProps: "all" });
+      if (children) gsap.from(children, { y: 10, opacity: 0, duration: .35, stagger: .045, delay: .14, clearProps: "all" });
+    }
+
+    function startProgress() {
+      const panel = $("progress-panel");
+      panel.hidden = false;
+      const started = Date.now();
+      const update = () => {
+        const seconds = Math.floor((Date.now() - started) / 1000);
+        $("progress-time").textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} elapsed`;
+        $("progress-detail").textContent = seconds < 60
+          ? "AI is extracting fields and checking the supplied documents. Keep this page open."
+          : "Still working. Provider responses can take up to 2 minutes; this is not a completion estimate.";
+      };
+      update();
+      progressTimer = window.setInterval(update, 1000);
+      document.querySelectorAll(".workflow-step").forEach((step, index) => {
+        step.classList.toggle("is-active", index === 0);
+        step.classList.remove("is-complete");
+      });
+      animateReveal(panel);
+      if (window.gsap && !reducedMotion.matches) {
+        gsap.fromTo(".progress-bar", { xPercent: -100 }, { xPercent: 500, duration: 2.1, repeat: -1, ease: "power1.inOut" });
+      }
+    }
+
+    function stopProgress(succeeded) {
+      window.clearInterval(progressTimer);
+      progressTimer = null;
+      if (window.gsap) gsap.killTweensOf(".progress-bar");
+      $("progress-panel").hidden = true;
+      document.querySelectorAll(".workflow-step").forEach((step, index) => {
+        step.classList.remove("is-active");
+        step.classList.toggle("is-complete", succeeded && index < 3);
+      });
+    }
 
     function node(tag, text, className) {
       const element = document.createElement(tag);
@@ -691,16 +814,19 @@
 
     function refreshUploadState(inputId) {
       const input = $(inputId);
-      const key = inputId === "invoice" ? "invoice" : "po";
+      const key = inputId;
       const selected = $(`${key}-selected`);
       const file = input.files && input.files[0];
       selected.hidden = !file;
+      $(`${key}-zone`).classList.toggle("has-file", Boolean(file));
       if (file) {
         $(`${key}-name`).textContent = file.name;
         $(`${key}-size`).textContent = fileSize(file.size);
+        animateReveal(selected);
       }
-      $("analyze-button").disabled = !($("invoice").files.length && $("po").files.length);
-      $("clear-button").disabled = !($("invoice").files.length || $("po").files.length);
+      const hasRequired = $("invoice").files.length && $("po").files.length;
+      $("analyze-button").disabled = Boolean(progressTimer) || !hasRequired;
+      $("clear-button").disabled = Boolean(progressTimer) || !($("invoice").files.length || $("po").files.length || $("contract").files.length);
     }
 
     function acceptFile(input, file) {
@@ -1034,7 +1160,12 @@
       root.append(header);
 
       const checks = reconciliation.checks || [];
-      const flagged = checks.filter(check => ["failed", "needs_review"].includes(check.status)).length;
+      const allChecks = [
+        ...checks,
+        ...(data.contract_report?.checks || []),
+        ...(data.invoice?.financial_report?.checks || []),
+      ];
+      const flagged = allChecks.filter(check => ["failed", "needs_review"].includes(check.status)).length;
       const metrics = node("div", undefined, "result-metrics");
       for (const [label, value] of [
         ["Reconciliation checks", checks.length],
@@ -1080,6 +1211,7 @@
         "Evidence verification",
         "Evidence",
       );
+      animateReveal(root, root.querySelectorAll(".result-metric, .result-section"));
       $("results").scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
@@ -1130,7 +1262,9 @@
       button.classList.add("is-loading");
       button.querySelector(".button-arrow").hidden = true;
       label.textContent = "Analyzing documents...";
-      showMessage("Reading both PDFs and checking the invoice against the purchase order. This can take up to 2 minutes.");
+      showMessage("");
+      startProgress();
+      let succeeded = false;
       try {
         const response = await fetch("/documents/reconcile", {
           method: "POST",
@@ -1138,14 +1272,18 @@
         });
         const data = await response.json();
         if (!response.ok) {
-          throw new Error(typeof data.detail === "string" ? data.detail : `Analysis could not be completed (${response.status}).`);
+          const requestId = response.headers.get("X-Request-ID");
+          const detail = typeof data.detail === "string" ? data.detail : `Analysis could not be completed (${response.status}).`;
+          throw new Error(requestId ? `${detail} Reference: ${requestId}` : detail);
         }
         renderResults(data);
+        succeeded = true;
         showMessage("Reconciliation finished. Review the summary and any cases below.");
         await loadReviews();
       } catch (error) {
         showMessage(error.message || "The documents could not be analyzed.", "error");
       } finally {
+        stopProgress(succeeded);
         button.classList.remove("is-loading");
         button.querySelector(".button-arrow").hidden = false;
         label.textContent = "Run reconciliation";
@@ -1158,6 +1296,7 @@
     $("refresh").addEventListener("click", loadReviews);
     checkApi();
     loadReviews();
+    animateEntrance();
   </script>
 </body>
 </html>
